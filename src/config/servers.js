@@ -490,6 +490,16 @@ export const servers = [
             movie: (tmdbId) => `https://dbhnmkjasgbvsdkjbskkvnskjbfckldsnckjbckjnxkjcsknxjvkjxnvcxknvku.pvrplay.fun/watch/movie/${tmdbId}`,
             tv: (tmdbId, season, episode) => `https://dbhnmkjasgbvsdkjbskkvnskjbfckldsnckjbckjnxkjcsknxjvkjxnvcxknvku.pvrplay.fun/watch/tv/${tmdbId}/${season}/${episode}`
         }
+    },
+    {
+        id: 'zoryvax',
+        name: 'ZoryvaX',
+        type: 'testing',
+        category: 'testing',
+        urlTemplate: {
+            movie: (tmdbId) => `https://zoryva.me/embed/movie/${tmdbId}?color=00bcd4&autoplay=true`,
+            tv: (tmdbId, season, episode) => `https://zoryva.me/embed/tv/${tmdbId}/${season}/${episode}?color=00bcd4&autoplay=true`
+        }
     }
 ];
 

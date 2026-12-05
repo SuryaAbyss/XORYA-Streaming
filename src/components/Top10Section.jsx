@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { imageUrl } from '../api/tmdb';
 import { BlurFade } from './ui/blur-fade';
 import GridPattern from './ui/GridPattern';
+import { isMobileDevice } from '../utils/deviceDetector';
 
 const Top10Card = ({ movie, index }) => {
     const [isHovered, setIsHovered] = React.useState(false);
@@ -84,6 +85,7 @@ const Top10Card = ({ movie, index }) => {
 };
 
 const Top10Section = ({ movies }) => {
+    const isMobile = isMobileDevice();
     const containerRef = React.useRef(null);
     const [showLeftArrow, setShowLeftArrow] = React.useState(false);
     const [showRightArrow, setShowRightArrow] = React.useState(true);
@@ -113,11 +115,12 @@ const Top10Section = ({ movies }) => {
 
     const scroll = (direction) => {
         if (containerRef.current) {
+            const { scrollLeft, scrollWidth, clientWidth } = containerRef.current;
+            const maxScroll = Math.max(0, scrollWidth - clientWidth);
             const scrollAmount = 412; // scrolls exactly 2 cards (190px width + 16px gap)
-            const currentScroll = containerRef.current.scrollLeft;
             const newScroll = direction === 'left'
-                ? currentScroll - scrollAmount
-                : currentScroll + scrollAmount;
+                ? Math.max(0, scrollLeft - scrollAmount)
+                : Math.min(maxScroll, scrollLeft + scrollAmount);
 
             containerRef.current.scrollTo({
                 left: newScroll,
@@ -222,11 +225,12 @@ const Top10Section = ({ movies }) => {
                     style={{
                         display: 'flex',
                         gap: '16px', // nice spacing between cards
-                        overflowX: 'auto',
+                        overflowX: isMobile ? 'auto' : 'hidden',
+                        overflowY: 'hidden',
                         scrollbarWidth: 'none',
                         msOverflowStyle: 'none',
-                        padding: '1.5rem 1rem 1.5rem 1rem',
-                        scrollSnapType: 'x mandatory',
+                        padding: '1.75rem 1rem',
+                        scrollSnapType: isMobile ? 'x mandatory' : 'none',
                         WebkitOverflowScrolling: 'touch',
                         width: '100%',
                         zIndex: 1

@@ -55,6 +55,8 @@ const Home = ({ category = 'all' }) => {
     }, [category]);
 
     useEffect(() => {
+        let isCancelled = false;
+
         const fetchPrimary = async () => {
             const safe = (r) => {
                 if (r.status !== 'fulfilled') return [];
@@ -67,6 +69,8 @@ const Home = ({ category = 'all' }) => {
                 getTrendingTVShows(1), getTrendingTVShows(2), getTrendingTVShows(3),
                 getTrendingTVShowsWeek(1), getTrendingTVShowsWeek(2), getTrendingTVShowsWeek(3)
             ]);
+
+            if (isCancelled) return;
 
             const [
                 trendingDayRes1, trendingDayRes2, trendingDayRes3,
@@ -92,7 +96,9 @@ const Home = ({ category = 'all' }) => {
                 safe(trendingDayRes1), safe(trendingDayRes2), safe(trendingDayRes3),
                 safe(trendingWeekRes1), safe(trendingWeekRes2), safe(trendingWeekRes3)
             );
-            if (trendingMovies.length) setTrending(trendingMovies);
+            if (!isCancelled && trendingMovies.length) {
+                setTrending(prev => (prev.length > 0 ? prev : trendingMovies));
+            }
 
             const filterAnimation = (arr) => arr.filter(item => !item.genre_ids?.includes(16));
 
@@ -108,21 +114,24 @@ const Home = ({ category = 'all' }) => {
             // Fetch IMDb curated list and place at the top of TV items
             try {
                 const imdbShows = await getIMDbCuratedTVShows();
+                if (isCancelled) return;
                 if (imdbShows && imdbShows.length > 0) {
                     const existingIds = new Set(imdbShows.map(s => s.id));
                     const remainingTMDB = trendingTVItems.filter(s => !existingIds.has(s.id));
-                    setTrendingTV([...imdbShows, ...remainingTMDB]);
+                    setTrendingTV(prev => (prev.length > 0 ? prev : [...imdbShows, ...remainingTMDB]));
                 } else if (trendingTVItems.length) {
-                    setTrendingTV(trendingTVItems);
+                    setTrendingTV(prev => (prev.length > 0 ? prev : trendingTVItems));
                 }
             } catch (err) {
-                if (trendingTVItems.length) setTrendingTV(trendingTVItems);
+                if (!isCancelled && trendingTVItems.length) {
+                    setTrendingTV(prev => (prev.length > 0 ? prev : trendingTVItems));
+                }
             }
 
             // Fetch Top 10 mixed genre pool
             try {
                 const mixedTop10 = await getIMDbTop10MixedPool();
-                if (mixedTop10 && mixedTop10.length > 0) {
+                if (!isCancelled && mixedTop10 && mixedTop10.length > 0) {
                     setTop10Data(mixedTop10);
                 }
             } catch (err) {
@@ -131,6 +140,9 @@ const Home = ({ category = 'all' }) => {
         };
 
         fetchPrimary();
+        return () => {
+            isCancelled = true;
+        };
     }, []);
 
     const [isTrailerPlaying, setIsTrailerPlaying] = useState(false);
@@ -153,6 +165,9 @@ const Home = ({ category = 'all' }) => {
         }
     }, [mainData.length, category]);
 
+    const mainDataLengthRef = useRef(0);
+    mainDataLengthRef.current = mainData.length;
+
     const handleTrailerStart = React.useCallback(() => {
         setIsTrailerPlaying(true);
     }, []);
@@ -162,9 +177,9 @@ const Home = ({ category = 'all' }) => {
         setIsTrailerPlaying(false);
         setCurrentHeroIndex((prev) => {
             if (prev === null) return 0;
-            return (prev + 1) % Math.max(mainData.length, 1);
+            return (prev + 1) % Math.max(mainDataLengthRef.current, 1);
         });
-    }, [mainData.length]);
+    }, []);
 
     // Update heroMovie when index changes
     const heroMovie = React.useMemo(() => {

@@ -81,17 +81,24 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
         onReady,
         onEnd,
         onPlaying,
+        onError,
+        onQualityHD,
         loop = true,
         width = 1920,
         height = 1080,
         delayPlay = 0,
+        preferredMuted = true,
     } = options;
 
     const playerRef = useRef(null);
     const qualityIntervalRef = useRef(null);
     const recheckTimeoutRef = useRef(null);
     const delayTimerRef = useRef(null);
-    const [isMuted, setIsMuted] = useState(false);
+    const preferredMutedRef = useRef(preferredMuted);
+    preferredMutedRef.current = preferredMuted;
+    const callbacksRef = useRef({ onReady, onEnd, onPlaying, onError, onQualityHD });
+    callbacksRef.current = { onReady, onEnd, onPlaying, onError, onQualityHD };
+    const [isMuted, setIsMuted] = useState(preferredMuted);
     const [playerReady, setPlayerReady] = useState(false);
 
     // Force highest available quality — called once play begins
@@ -108,14 +115,45 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
         }
     }, []);
 
+    // Explicitly unload YouTube closed captions / subtitles modules
+    const disableCaptions = useCallback((player) => {
+        if (!player) return;
+        try {
+            if (typeof player.unloadModule === 'function') {
+                player.unloadModule('captions');
+                player.unloadModule('cc');
+            }
+            if (typeof player.setOption === 'function') {
+                player.setOption('captions', 'track', {});
+                player.setOption('cc', 'track', {});
+            }
+        } catch (e) {
+            // ignore
+        }
+    }, []);
+
+    // Explicit one-way unmute
+    const unmute = useCallback(() => {
+        preferredMutedRef.current = false;
+        if (!playerRef.current) return;
+        try {
+            playerRef.current.unMute();
+            setIsMuted(false);
+        } catch (e) {
+            // ignore
+        }
+    }, []);
+
     // Toggle mute
     const toggleMute = useCallback(() => {
         if (!playerRef.current) return;
         try {
             if (isMuted) {
+                preferredMutedRef.current = false;
                 playerRef.current.unMute();
                 setIsMuted(false);
             } else {
+                preferredMutedRef.current = true;
                 playerRef.current.mute();
                 setIsMuted(true);
             }
@@ -174,7 +212,17 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
                     onReady: (event) => {
                         if (destroyed) return;
                         setPlayerReady(true);
-                        setIsMuted(true);
+                        if (!preferredMutedRef.current) {
+                            try {
+                                event.target.unMute();
+                                setIsMuted(false);
+                            } catch (e) {
+                                setIsMuted(true);
+                            }
+                        } else {
+                            setIsMuted(true);
+                        }
+                        disableCaptions(event.target);
 
                         // Force iframe element to be 100% fluid and responsive
                         const iframeEl = event.target?.getIframe?.() || document.getElementById(targetDiv.id);
@@ -203,16 +251,26 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
                             playVideo();
                         }
 
-                        if (onReady) onReady(event);
+                        if (callbacksRef.current.onReady) callbacksRef.current.onReady(event);
                     },
                     onPlaybackQualityChange: (event) => {
                         if (destroyed) return;
                         const quality = event.data;
                         if (quality === 'hd1080' || quality === 'hd720' || quality === 'hd2160' || quality === 'highres') {
-                            if (options.onQualityHD) {
-                                options.onQualityHD(quality);
+                            if (callbacksRef.current.onQualityHD) {
+                                callbacksRef.current.onQualityHD(quality);
                             }
                         }
+                    },
+                    onError: (event) => {
+                        if (destroyed) return;
+                        if (callbacksRef.current.onError) {
+                            callbacksRef.current.onError(event);
+                        }
+                    },
+                    onApiChange: (event) => {
+                        if (destroyed) return;
+                        disableCaptions(event.target);
                     },
                     onStateChange: (event) => {
                         if (destroyed) return;
@@ -220,7 +278,18 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
                         // YT.PlayerState.PLAYING === 1
                         if (event.data === 1) {
                             forceHighestQuality();
-                            if (onPlaying) onPlaying(event);
+                            disableCaptions(event.target);
+                            if (!preferredMutedRef.current) {
+                                try {
+                                    if (typeof event.target.isMuted === 'function' && event.target.isMuted()) {
+                                        event.target.unMute();
+                                    }
+                                    setIsMuted(false);
+                                } catch (e) {
+                                    // ignore
+                                }
+                            }
+                            if (callbacksRef.current.onPlaying) callbacksRef.current.onPlaying(event);
                         }
 
                         // YT.PlayerState.ENDED === 0
@@ -233,7 +302,7 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
                                     // ignore
                                 }
                             }
-                            if (onEnd) onEnd(event);
+                            if (callbacksRef.current.onEnd) callbacksRef.current.onEnd(event);
                         }
                     }
                 },
@@ -271,11 +340,12 @@ export default function useYouTubePlayer(videoKey, containerRef, options = {}) {
                 containerRef.current.innerHTML = '';
             }
         };
-    }, [videoKey, active, loop, width, height, forceHighestQuality, onReady, onEnd, onPlaying]);
+    }, [videoKey, active, loop, width, height, forceHighestQuality, disableCaptions]);
 
     return {
         isMuted,
         toggleMute,
+        unmute,
         playerReady,
         player: playerRef,
         forceHighestQuality,

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { signInAnonymously, onAuthStateChanged, GoogleAuthProvider, linkWithPopup, signInWithPopup } from 'firebase/auth';
+import { signInAnonymously, onAuthStateChanged, GoogleAuthProvider, linkWithPopup, signInWithPopup, signInWithCredential } from 'firebase/auth';
 import { doc, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
 
@@ -114,6 +114,7 @@ export function WatchlistProvider({ children }) {
 
   useEffect(() => {
     if (!activeUid) return;
+    isInitialLoad.current = true;
 
     const unsubscribeDb = onSnapshot(doc(db, 'watchlists', activeUid), (snapshot) => {
       if (snapshot.exists()) {
@@ -204,15 +205,20 @@ export function WatchlistProvider({ children }) {
   }, []);
 
   const linkWithGoogle = useCallback(async () => {
-    if (!firebaseUser) return false;
     try {
       setIsSyncing(true);
       setCloudError(null);
       const provider = new GoogleAuthProvider();
-      if (firebaseUser.isAnonymous) {
-        await linkWithPopup(firebaseUser, provider);
+      let result = null;
+      if (firebaseUser?.isAnonymous) {
+        result = await linkWithPopup(firebaseUser, provider);
       } else {
-        await signInWithPopup(auth, provider);
+        result = await signInWithPopup(auth, provider);
+      }
+      if (result?.user) {
+        localStorage.removeItem(CUSTOM_SYNC_UID_KEY);
+        isInitialLoad.current = true;
+        setActiveUid(result.user.uid);
       }
       return true;
     } catch (err) {
@@ -223,15 +229,26 @@ export function WatchlistProvider({ children }) {
       } else if (err.code === 'auth/popup-closed-by-user') {
         setCloudError("Sign-in popup closed before completing.");
       } else if (err.code === 'auth/credential-already-in-use') {
+        // Reuse the OAuth credential directly from the error so no second popup is blocked
         try {
-          const provider = new GoogleAuthProvider();
-          const result = await signInWithPopup(auth, provider);
-          if (result.user) {
+          const credential = GoogleAuthProvider.credentialFromError(err);
+          let result = null;
+          if (credential) {
+            result = await signInWithCredential(auth, credential);
+          } else {
+            const provider = new GoogleAuthProvider();
+            result = await signInWithPopup(auth, provider);
+          }
+          if (result?.user) {
+            localStorage.removeItem(CUSTOM_SYNC_UID_KEY);
+            isInitialLoad.current = true;
+            setActiveUid(result.user.uid);
             setCloudError(null);
             return true;
           }
-        } catch {
-          setCloudError("This Google account is already linked to another session.");
+        } catch (innerErr) {
+          console.error("Credential switch failed:", innerErr);
+          setCloudError(innerErr?.message || "Could not sign in to your existing Google account.");
         }
       } else {
         setCloudError(err.message || "Failed to link Google account.");

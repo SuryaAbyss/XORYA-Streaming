@@ -409,7 +409,7 @@ const Navbar = () => {
                     );
                 })}
 
-                {!isMobile && location.pathname === '/' && (
+                {!isMobile && location.pathname.startsWith('/watchlist') && (
                     <div className="nav-item-wrap">
                         <button
                             type="button"

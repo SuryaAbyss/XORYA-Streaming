@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom';
 
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowLeft, Heart, Bookmark, ChevronLeft, ChevronRight, Tv, Languages, Settings, Share2, Download, Star, Maximize2, Minimize2, SkipForward, Play, X } from 'lucide-react';
+import { ArrowLeft, Heart, Bookmark, ChevronLeft, ChevronRight, Tv, Languages, Settings, Share2, Download, Star, Maximize2, Minimize2, SkipForward, Play, Check, X } from 'lucide-react';
 import { getMovieDetails, getTVShowDetails, imageUrl, getMovieImages, getTVShowImages, getCollectionDetails, getMovieRecommendations, getMovieSimilar, getTVShowRecommendations, getTVShowSimilar, getSeasonDetails, getTrendingTVShows, getTrendingMovies, tmdb } from '../api/tmdb';
 import { useWatchlist } from '../hooks/useWatchlist';
 import { servers, getServerUrl } from '../config/servers';
@@ -96,7 +96,7 @@ const extractDominantColor = (imageUrl) => {
 const VideoPlayer = () => {
     const { type, id, season: urlSeason, episode: urlEpisode } = useParams();
     const navigate = useNavigate();
-    const { syncPlaybackWithWatchlist, getEntryByTmdbId, addEntry, removeEntry } = useWatchlist();
+    const { syncPlaybackWithWatchlist, getEntryByTmdbId, addEntry, removeEntry, setStatus } = useWatchlist();
 
     const [contentData, setContentData] = useState(null);
     const [logoPath, setLogoPath] = useState(null);
@@ -108,6 +108,8 @@ const VideoPlayer = () => {
     const [nextEpisodePrompt, setNextEpisodePrompt] = useState(null);
     const [accentColorRgb, setAccentColorRgb] = useState('0, 188, 212'); // Default cyan
     const [shareToast, setShareToast] = useState(false);
+    const [showMovieWatchedToast, setShowMovieWatchedToast] = useState(false);
+    const [movieWatchedCountdown, setMovieWatchedCountdown] = useState(10);
     const checkIsMobile = () => isMobileDevice();
 
     const getInitialServer = () => {
@@ -359,6 +361,136 @@ const VideoPlayer = () => {
     const episodeSwitchCooldownRef = useRef(0);
     const dismissedEpisodesRef = useRef(new Set());
 
+    // Refs to manage movie end-credits detection and 10s auto-move to Watched
+    const movieCreditsStartRef = useRef(null);
+    const movieWatchedTriggeredRef = useRef(false);
+    const moviePendingWatchedRef = useRef(false);
+    const movieWatchedTimerRef = useRef(null);
+    const movieWatchedIntervalRef = useRef(null);
+
+    const commitMovieWatched = useCallback(() => {
+        if (!id || type !== 'movie') return;
+        moviePendingWatchedRef.current = false;
+        const existing = getEntryByTmdbId(id);
+        if (existing) {
+            if (existing.status !== 'watched') {
+                setStatus(existing.id, 'watched');
+            }
+        } else if (contentData) {
+            addEntry(contentData, 'movie', 'watched');
+        }
+    }, [id, type, getEntryByTmdbId, setStatus, addEntry, contentData]);
+
+    const commitMovieWatchedRef = useRef(commitMovieWatched);
+    useEffect(() => {
+        commitMovieWatchedRef.current = commitMovieWatched;
+    }, [commitMovieWatched]);
+
+    // Fetch end-credits start timestamp for movies (TheIntroDB) and flush pending Watched on leave
+    useEffect(() => {
+        movieCreditsStartRef.current = null;
+        movieWatchedTriggeredRef.current = false;
+        moviePendingWatchedRef.current = false;
+        setShowMovieWatchedToast(false);
+        setMovieWatchedCountdown(10);
+
+        if (type !== 'movie' || !id) return;
+
+        let cancelled = false;
+        const fetchMovieCredits = async () => {
+            try {
+                const res = await fetch(`https://api.theintrodb.org/v4/media?tmdb_id=${encodeURIComponent(id)}`);
+                if (!res.ok || cancelled) return;
+                const data = await res.json();
+                if (cancelled || !Array.isArray(data?.credits)) return;
+
+                const validStarts = data.credits
+                    .map(c => Number(c?.start_ms))
+                    .filter(ms => Number.isFinite(ms) && ms > 120000);
+                if (validStarts.length > 0) {
+                    movieCreditsStartRef.current = Math.min(...validStarts) / 1000;
+                }
+            } catch {
+                // Silent fallback to duration-based credits estimate
+            }
+        };
+
+        fetchMovieCredits();
+
+        return () => {
+            cancelled = true;
+            if (movieWatchedTimerRef.current) {
+                clearTimeout(movieWatchedTimerRef.current);
+                movieWatchedTimerRef.current = null;
+            }
+            if (movieWatchedIntervalRef.current) {
+                clearInterval(movieWatchedIntervalRef.current);
+                movieWatchedIntervalRef.current = null;
+            }
+            if (moviePendingWatchedRef.current) {
+                commitMovieWatchedRef.current?.();
+            }
+        };
+    }, [id, type]);
+
+    const handleDismissMovieWatchedToast = useCallback(() => {
+        if (movieWatchedTimerRef.current) {
+            clearTimeout(movieWatchedTimerRef.current);
+            movieWatchedTimerRef.current = null;
+        }
+        if (movieWatchedIntervalRef.current) {
+            clearInterval(movieWatchedIntervalRef.current);
+            movieWatchedIntervalRef.current = null;
+        }
+        setShowMovieWatchedToast(false);
+        if (moviePendingWatchedRef.current) {
+            commitMovieWatchedRef.current?.();
+        }
+    }, []);
+
+    const evaluateMovieWatchedProgress = useCallback((currentTimeSec, durationSec) => {
+        if (type !== 'movie' || movieWatchedTriggeredRef.current) return;
+        const current = Number(currentTimeSec);
+        const dur = Number(durationSec);
+        if (!Number.isFinite(current) || !Number.isFinite(dur) || dur <= 180 || current <= 120) return;
+
+        const existing = getEntryByTmdbId(id);
+        if (existing?.status === 'watched') return;
+
+        const apiCreditsStart = movieCreditsStartRef.current;
+        const fallbackCreditsStart = dur - Math.min(420, Math.max(180, dur * 0.05));
+        const creditsStart = (apiCreditsStart && apiCreditsStart > 120 && apiCreditsStart <= dur)
+            ? apiCreditsStart
+            : fallbackCreditsStart;
+
+        const triggerAt = Math.max(120, creditsStart - 15);
+        const percent = (current / dur) * 100;
+
+        if (current >= triggerAt || percent >= 94) {
+            movieWatchedTriggeredRef.current = true;
+            moviePendingWatchedRef.current = true;
+            setMovieWatchedCountdown(10);
+            setShowMovieWatchedToast(true);
+
+            if (movieWatchedIntervalRef.current) clearInterval(movieWatchedIntervalRef.current);
+            if (movieWatchedTimerRef.current) clearTimeout(movieWatchedTimerRef.current);
+
+            movieWatchedIntervalRef.current = setInterval(() => {
+                setMovieWatchedCountdown(prev => (prev > 1 ? prev - 1 : 1));
+            }, 1000);
+
+            movieWatchedTimerRef.current = setTimeout(() => {
+                if (movieWatchedIntervalRef.current) {
+                    clearInterval(movieWatchedIntervalRef.current);
+                    movieWatchedIntervalRef.current = null;
+                }
+                movieWatchedTimerRef.current = null;
+                setShowMovieWatchedToast(false);
+                commitMovieWatchedRef.current?.();
+            }, 10000);
+        }
+    }, [type, id, getEntryByTmdbId]);
+
     const handleEpisodeSelect = useCallback((season, episode) => {
         // Mark previous episode as dismissed so lingering postMessages cannot trigger overlay
         const prevKey = `${id}_s${currentSeason}_e${currentEpisode}`;
@@ -447,6 +579,10 @@ const VideoPlayer = () => {
                 playerStatus = data.event || data.player_status;
                 currentTime = data.currentTime ?? data.player_progress ?? data.progress ?? data.time;
                 duration = data.duration ?? data.player_duration ?? data.totalTime;
+            } else if (msg.type === 'MEDIA_DATA' && msg.data?.progress) {
+                currentTime = msg.data.progress.watched ?? msg.data.progress.currentTime;
+                duration = msg.data.progress.duration;
+                playerStatus = 'MEDIA_DATA';
             } else if (msg.event || msg.type) {
                 const typeStr = (msg.event || msg.type || '').toString().toLowerCase();
                 if (typeStr.includes('time') || typeStr.includes('progress')) {
@@ -454,12 +590,20 @@ const VideoPlayer = () => {
                     duration = msg.duration ?? msg.total;
                     playerStatus = msg.status || msg.event || msg.type;
                 }
+            } else if (msg.currentTime !== undefined && msg.duration !== undefined) {
+                currentTime = msg.currentTime;
+                duration = msg.duration;
             }
 
             // Only evaluate if genuine video playback duration exists (> 3 minutes) and has played at least 2 minutes
             if (currentTime !== null && duration !== null && duration > 180 && currentTime > 120) {
                 // Ignore events during transition cooldown (right after switching episode) or for already-dismissed episodes
                 if (Date.now() - episodeSwitchCooldownRef.current < 6000) return;
+
+                if (type === 'movie') {
+                    evaluateMovieWatchedProgress(currentTime, duration);
+                }
+
                 const currentEpKey = `${id}_s${currentSeason}_e${currentEpisode}`;
                 if (dismissedEpisodesRef.current.has(currentEpKey)) return;
 
@@ -514,7 +658,7 @@ const VideoPlayer = () => {
 
         window.addEventListener('message', handlePlayerMessage);
         return () => window.removeEventListener('message', handlePlayerMessage);
-    }, [id, type, currentSeason, currentEpisode, episodeCounts, seasons, handleNextEpisode, handleEpisodeSelect]);
+    }, [id, type, currentSeason, currentEpisode, episodeCounts, seasons, handleNextEpisode, handleEpisodeSelect, evaluateMovieWatchedProgress]);
 
     // Fetch details of the current active episode for TV Shows
     useEffect(() => {
@@ -857,6 +1001,170 @@ const VideoPlayer = () => {
         ? `${contentData.number_of_seasons || seasons.length} Season${(contentData.number_of_seasons || seasons.length) > 1 ? 's' : ''}`
         : contentData.runtime ? `${Math.floor(contentData.runtime / 60)}h ${contentData.runtime % 60}m` : '';
     const heroBackdrop = contentData.backdrop_path || contentData.poster_path;
+    const movieWatchedThumb = contentData.poster_path || contentData.backdrop_path;
+
+    const movieWatchedNotification = type === 'movie' && (
+        <div
+            style={{
+                position: 'fixed',
+                top: isMobileView ? '4.75rem' : '5.35rem',
+                right: isMobileView ? '0.85rem' : '2rem',
+                zIndex: 1100,
+                pointerEvents: showMovieWatchedToast ? 'auto' : 'none',
+            }}
+        >
+            <AnimatePresence>
+                {showMovieWatchedToast && (
+                    <motion.div
+                        key={`movie-watched-${id}`}
+                        role="status"
+                        aria-live="polite"
+                        initial={{ opacity: 0, y: -14, scale: 0.94 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -10, scale: 0.94 }}
+                        transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                        style={{
+                            position: 'relative',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.78rem',
+                            padding: '0.52rem 2.15rem 0.62rem 0.6rem',
+                            width: isMobileView ? 'min(88vw, 310px)' : 'clamp(270px, 23vw, 325px)',
+                            borderRadius: '18px',
+                            border: '1px solid rgba(255, 255, 255, 0.34)',
+                            background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(16, 185, 129, 0.12) 100%)',
+                            backdropFilter: 'blur(14px) saturate(210%) brightness(1.08)',
+                            WebkitBackdropFilter: 'blur(14px) saturate(210%) brightness(1.08)',
+                            boxShadow: '0 14px 40px rgba(0, 0, 0, 0.38), inset 0 1px 1.5px rgba(255, 255, 255, 0.52), inset 0 -1px 1px rgba(255, 255, 255, 0.18)',
+                            color: '#ffffff',
+                            textAlign: 'left',
+                            overflow: 'hidden',
+                            boxSizing: 'border-box',
+                        }}
+                    >
+                        {/* Specular Liquid Refraction Sheen */}
+                        <span
+                            aria-hidden="true"
+                            style={{
+                                position: 'absolute',
+                                inset: 0,
+                                borderRadius: 'inherit',
+                                background: 'linear-gradient(125deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(255, 255, 255, 0) 68%, rgba(255, 255, 255, 0.12) 100%)',
+                                pointerEvents: 'none',
+                            }}
+                        />
+
+                        {/* Poster Thumbnail with Completed Check Badge */}
+                        <div style={{
+                            position: 'relative',
+                            width: '40px',
+                            height: '52px',
+                            borderRadius: '10px',
+                            overflow: 'hidden',
+                            flexShrink: 0,
+                            border: '1px solid rgba(52, 211, 153, 0.45)',
+                            background: 'rgba(15, 23, 42, 0.7)',
+                            zIndex: 1
+                        }}>
+                            {movieWatchedThumb && (
+                                <img
+                                    src={imageUrl(movieWatchedThumb, 'w185')}
+                                    alt={title}
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                />
+                            )}
+                            <span style={{
+                                position: 'absolute',
+                                bottom: '2px',
+                                right: '2px',
+                                width: '16px',
+                                height: '16px',
+                                borderRadius: '50%',
+                                background: '#10b981',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                boxShadow: '0 2px 8px rgba(16, 185, 129, 0.6)'
+                            }}>
+                                <Check size={10} strokeWidth={3} color="#ffffff" />
+                            </span>
+                        </div>
+
+                        {/* Text Copy */}
+                        <div style={{ position: 'relative', zIndex: 1, minWidth: 0, flex: 1 }}>
+                            <div style={{
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                color: '#ecfdf5',
+                                lineHeight: 1.25,
+                                letterSpacing: '-0.01em',
+                            }}>
+                                You have watched this movie
+                            </div>
+                            <div style={{
+                                fontSize: '0.69rem',
+                                fontWeight: 500,
+                                color: 'rgba(255, 255, 255, 0.78)',
+                                lineHeight: 1.3,
+                                marginTop: '0.14rem',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                            }}>
+                                Moving to Watched in {movieWatchedCountdown}s
+                            </div>
+                        </div>
+
+                        {/* Dismiss Button */}
+                        <button
+                            type="button"
+                            onClick={handleDismissMovieWatchedToast}
+                            aria-label="Move to Watched now and dismiss"
+                            title="Dismiss"
+                            style={{
+                                position: 'absolute',
+                                top: '0.45rem',
+                                right: '0.45rem',
+                                zIndex: 2,
+                                width: '22px',
+                                height: '22px',
+                                borderRadius: '50%',
+                                border: '1px solid rgba(255, 255, 255, 0.18)',
+                                background: 'rgba(255, 255, 255, 0.08)',
+                                color: 'rgba(255, 255, 255, 0.78)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                padding: 0,
+                            }}
+                        >
+                            <X size={12} />
+                        </button>
+
+                        {/* 10s Countdown Bar */}
+                        <motion.span
+                            aria-hidden="true"
+                            initial={{ scaleX: 1 }}
+                            animate={{ scaleX: 0 }}
+                            transition={{ duration: 10, ease: 'linear' }}
+                            style={{
+                                position: 'absolute',
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                height: '2.5px',
+                                transformOrigin: 'left center',
+                                background: 'linear-gradient(90deg, #34d399, #22d3ee)',
+                                opacity: 0.9,
+                                pointerEvents: 'none',
+                            }}
+                        />
+                    </motion.div>
+                )}
+            </AnimatePresence>
+        </div>
+    );
 
     if (isMobileView) {
         const totalEps = episodeCounts[currentSeason] || 10;
@@ -870,6 +1178,7 @@ const VideoPlayer = () => {
                     url={typeof window !== 'undefined' ? window.location.href : ''}
                     type={type === 'movie' ? 'video.movie' : 'video.tv_show'}
                 />
+                {movieWatchedNotification}
                 <MobileVideoPlayerView
                     type={type}
                     id={id}
@@ -907,6 +1216,7 @@ const VideoPlayer = () => {
                 url={typeof window !== 'undefined' ? window.location.href : ''}
                 type={type === 'movie' ? 'video.movie' : 'video.tv_show'}
             />
+            {movieWatchedNotification}
             {/* Blurred Background Image */}
             <div
                 style={{
@@ -1340,6 +1650,7 @@ const VideoPlayer = () => {
                                                     season={currentSeason}
                                                     episode={currentEpisode}
                                                     onNextEpisode={handleNextEpisode}
+                                                    onTimeUpdate={evaluateMovieWatchedProgress}
                                                 />
                                             ) : directStream ? (
                                                 (directStream.streamUrl || directStream.webStreamUrl || directStream.isDirectPlayable) ? (
@@ -1353,6 +1664,7 @@ const VideoPlayer = () => {
                                                             season={currentSeason}
                                                             episode={currentEpisode}
                                                             onNextEpisode={handleNextEpisode}
+                                                            onTimeUpdate={evaluateMovieWatchedProgress}
                                                         />
                                                     ) : (
                                                         <VjsStreamPlayer

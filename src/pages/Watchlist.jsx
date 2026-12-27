@@ -755,10 +755,27 @@ const Watchlist = () => {
         </div>
       </div>
 
-      {importError && (
-        <div className="wl-import-error">
-          <span>⚠️ {importError}</span>
-          <button onClick={() => setImportError('')}><X size={14} /></button>
+      {(importError || driveState.error) && (
+        <div
+          className="wl-import-error"
+          style={{
+            background: 'rgba(239, 68, 68, 0.16)',
+            border: '1px solid rgba(239, 68, 68, 0.42)',
+            color: '#FCA5A5',
+            position: 'relative',
+            zIndex: 5,
+          }}
+        >
+          <span>⚠️ {importError || driveState.error}</span>
+          <button
+            onClick={() => {
+              setImportError('');
+              if (clearCloudError) clearCloudError();
+            }}
+            style={{ color: '#FCA5A5' }}
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 

@@ -38,6 +38,7 @@ const DirectStreamPlayer = ({
     episode,
     externalSubtitles = [],
     onNextEpisode,
+    onTimeUpdate,
     style
 }) => {
     const videoRef = useRef(null);
@@ -393,6 +394,9 @@ const DirectStreamPlayer = ({
                         setCurrentTime(v.currentTime);
                         if (v.buffered.length > 0) {
                             setBufferedEnd(v.buffered.end(v.buffered.length - 1));
+                        }
+                        if (onTimeUpdate && Number.isFinite(v.duration) && v.duration > 0) {
+                            onTimeUpdate(v.currentTime, v.duration);
                         }
                     }
                 }}

@@ -4,7 +4,7 @@ import Lenis from 'lenis';
 import SEO from '../components/SEO';
 import {
   Plus, Download, Upload, Trash2, X, Search,
-  Eye, Clock, CheckCircle2, LayoutList, Film, Tv, Cloud
+  Eye, Clock, CheckCircle2, LayoutList, Film, Tv, Cloud, CloudOff, RefreshCw
 } from 'lucide-react';
 import { useWatchlist } from '../hooks/useWatchlist';
 import TierRow from '../components/TierRow';
@@ -503,9 +503,26 @@ const Watchlist = () => {
   const [showNewTier, setShowNewTier] = useState(false);
   const [showDriveModal, setShowDriveModal] = useState(false);
   const [importError, setImportError] = useState('');
+  const [syncNotice, setSyncNotice] = useState('');
   const [activeFilter, setActiveFilter] = useState(null); // null | 'all' | 'watched' | 'watching' | 'pending'
   const [searchQuery, setSearchQuery] = useState('');
   const fileInputRef = useRef(null);
+
+  const handleRefreshSync = async () => {
+    if (!driveState.isConnected && !driveState.hasCloudSession) {
+      setShowDriveModal(true);
+      return;
+    }
+    setSyncNotice('');
+    setImportError('');
+    const ok = await syncNowWithDrive();
+    if (ok) {
+      setSyncNotice('synced');
+      setTimeout(() => setSyncNotice(''), 2500);
+    } else if (driveState.error) {
+      setImportError(driveState.error);
+    }
+  };
 
   const allEntryIds = entries.map(e => e.tmdbId);
   const sortedTiers = [...tiers].sort((a, b) => a.order - b.order);
@@ -699,23 +716,29 @@ const Watchlist = () => {
             className="wl-btn-tool" 
             onClick={() => setShowDriveModal(true)}
             style={{
-              background: driveState.isConnected ? 'rgba(66, 133, 244, 0.15)' : 'rgba(255, 255, 255, 0.04)',
-              borderColor: driveState.isConnected ? 'rgba(66, 133, 244, 0.4)' : 'rgba(255, 255, 255, 0.1)',
-              color: driveState.isConnected ? '#4285F4' : 'rgba(255, 255, 255, 0.8)'
+              background: driveState.isConnected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.12)',
+              borderColor: driveState.isConnected ? 'rgba(16, 185, 129, 0.38)' : 'rgba(239, 68, 68, 0.3)',
+              color: driveState.isConnected ? '#34D399' : '#FCA5A5'
             }}
           >
-            <Cloud size={15} />
-            <span>{driveState.isConnected ? 'Cloud Sync (Live)' : 'Connect Cloud'}</span>
-            {driveState.isConnected && (
-              <span style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                background: driveState.isSyncing ? '#ffa502' : '#34A853',
-                display: 'inline-block',
-                boxShadow: driveState.isSyncing ? '0 0 6px #ffa502' : '0 0 6px #34A853'
-              }} />
-            )}
+            {driveState.isConnected ? <CheckCircle2 size={15} color="#10B981" /> : <CloudOff size={15} color="#F87171" />}
+            <span>{driveState.isConnected ? 'Cloud Sync (Live)' : 'Not Synced'}</span>
+          </button>
+
+          <button
+            className="wl-btn-tool"
+            onClick={handleRefreshSync}
+            disabled={driveState.isSyncing}
+            title="Refresh and load latest watchlist from cloud"
+            style={{
+              background: syncNotice === 'synced' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(56, 189, 248, 0.1)',
+              borderColor: syncNotice === 'synced' ? 'rgba(16, 185, 129, 0.4)' : 'rgba(56, 189, 248, 0.3)',
+              color: syncNotice === 'synced' ? '#34D399' : '#7DD3FC',
+              cursor: driveState.isSyncing ? 'wait' : 'pointer'
+            }}
+          >
+            <RefreshCw size={15} style={driveState.isSyncing ? { animation: 'spin 0.9s linear infinite' } : undefined} />
+            <span>{driveState.isSyncing ? 'Syncing...' : (syncNotice === 'synced' ? 'Synced!' : 'Refresh Sync')}</span>
           </button>
 
           <button className="wl-btn-tool" onClick={exportData}>
@@ -760,19 +783,31 @@ const Watchlist = () => {
                 <h3>
                   <span>Sync &amp; Restore Your Watchlist</span>
                   {driveState.isConnected ? (
-                    <span className="wl-restore-badge connected">
-                      <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#38BDF8', display: 'inline-block' }} />
+                    <span className="wl-restore-badge connected" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <CheckCircle2 size={11} color="#10B981" />
                       Connected
                     </span>
                   ) : (
-                    <span className="wl-restore-badge safe">
-                      <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: '#10B981', display: 'inline-block' }} />
-                      Safe &amp; Secure
+                    <span
+                      className="wl-restore-badge"
+                      style={{
+                        background: 'rgba(239, 68, 68, 0.14)',
+                        border: '1px solid rgba(239, 68, 68, 0.35)',
+                        color: '#FCA5A5',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      <CloudOff size={11} color="#F87171" />
+                      Not Connected
                     </span>
                   )}
                 </h3>
                 <p>
-                  Backup watchlist, tier settings and episode progress across devices anytime.
+                  {driveState.isConnected
+                    ? `Synced with ${driveState.userProfile?.email || 'your Google account'} across all devices.`
+                    : 'Not synced with Google account. Connect Google to sync your watchlist across devices.'}
                 </p>
               </div>
             </div>
@@ -786,7 +821,7 @@ const Watchlist = () => {
                 <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44c-.8 1.4-1.2 2.95-1.2 4.5h27.5z" fill="#fff" opacity="0.95"/>
                 <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#fff" opacity="0.85"/>
               </svg>
-              <span>{driveState.isConnected ? 'Manage Sync →' : 'Restore from Google Drive →'}</span>
+              <span>{driveState.isConnected ? 'Manage Sync →' : 'Not Synced with Google →'}</span>
             </button>
           </div>
         </div>

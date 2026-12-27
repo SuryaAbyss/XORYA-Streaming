@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { signInAnonymously, onAuthStateChanged, GoogleAuthProvider, linkWithPopup, signInWithPopup, signInWithCredential } from 'firebase/auth';
-import { doc, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot, setDoc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
 
 const STORAGE_KEY = 'xorya_watchlist';
@@ -147,7 +147,11 @@ export function WatchlistProvider({ children }) {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
       if (user) {
         setFirebaseUser(user);
-        if (!localStorage.getItem(CUSTOM_SYNC_UID_KEY)) {
+        if (!user.isAnonymous) {
+          // Signed in with Google: always unify to Google UID so all devices/domains read/write the exact same cloud doc
+          localStorage.removeItem(CUSTOM_SYNC_UID_KEY);
+          setActiveUid(user.uid);
+        } else if (!localStorage.getItem(CUSTOM_SYNC_UID_KEY)) {
           setActiveUid(user.uid);
         }
       } else {
@@ -377,13 +381,20 @@ export function WatchlistProvider({ children }) {
   const disconnectGoogleDrive = useCallback(() => { }, []);
   const saveCustomClientId = useCallback(() => {}, []);
   const syncNowWithDrive = useCallback(async () => {
-    if (!activeUid) return false;
+    const targetUid = (firebaseUser && !firebaseUser.isAnonymous) ? firebaseUser.uid : activeUid;
+    if (!targetUid) return false;
     try {
       setIsSyncing(true);
       setCloudError(null);
-      const snap = await getDoc(doc(db, 'watchlists', activeUid));
+      let snap;
+      try {
+        snap = await getDocFromServer(doc(db, 'watchlists', targetUid));
+      } catch {
+        snap = await getDoc(doc(db, 'watchlists', targetUid));
+      }
       let nextTiers = tiersRef.current;
       let nextEntries = entriesRef.current;
+      let needsCloudPush = false;
 
       if (snap.exists()) {
         const data = snap.data();
@@ -392,13 +403,20 @@ export function WatchlistProvider({ children }) {
         if (remoteTiers) {
           nextTiers = mergeTiersList(remoteTiers, tiersRef.current);
         }
-        nextEntries = mergeEntriesList(remoteEntries, entriesRef.current).merged;
+        const mergeRes = mergeEntriesList(remoteEntries, entriesRef.current);
+        nextEntries = mergeRes.merged;
+        needsCloudPush = mergeRes.localAddedOrNewer || !remoteTiers || nextTiers.length > normalizeTiers(remoteTiers).length;
+
+        lastLocalUpdate.current = Math.max(lastLocalUpdate.current, data.updatedAt || 0);
+        hasPendingLocalMutation.current = false;
         setTiers(nextTiers);
         setEntries(nextEntries);
+      } else if (nextEntries.length > 0) {
+        needsCloudPush = true;
       }
 
-      if (nextEntries.length > 0 || snap.exists()) {
-        return await pushToFirestore(activeUid, nextTiers, nextEntries);
+      if (needsCloudPush && (nextEntries.length > 0 || snap.exists())) {
+        return await pushToFirestore(targetUid, nextTiers, nextEntries);
       }
       const now = Date.now();
       setLastSyncedAt(now);
@@ -411,7 +429,7 @@ export function WatchlistProvider({ children }) {
     } finally {
       setIsSyncing(false);
     }
-  }, [activeUid, pushToFirestore]);
+  }, [activeUid, firebaseUser, pushToFirestore]);
   const restoreFromDrive = useCallback(async () => { return true; }, []);
 
   // ─── Tier CRUD ───────────────────────────────────────────────────────────────
@@ -646,16 +664,20 @@ export function WatchlistProvider({ children }) {
     });
   }, [tiers]);
 
+  const isGoogleConnected = Boolean(firebaseUser && !firebaseUser.isAnonymous);
+
   const value = {
     tiers,
     entries,
     stats,
     driveState: {
-      isConnected: Boolean(activeUid),
-      accessToken: firebaseUser ? firebaseUser.uid : null,
+      isConnected: isGoogleConnected,
+      isGoogleConnected,
+      hasCloudSession: Boolean(activeUid),
+      accessToken: isGoogleConnected ? firebaseUser.uid : null,
       userProfile: { 
-        name: firebaseUser && !firebaseUser.isAnonymous ? firebaseUser.displayName : 'Anonymous Sync',
-        email: firebaseUser && !firebaseUser.isAnonymous ? firebaseUser.email : 'Device-only sync'
+        name: isGoogleConnected ? (firebaseUser.displayName || 'Google Account') : 'Not Synced',
+        email: isGoogleConnected ? (firebaseUser.email || '') : 'Not synced with Google account'
       },
       lastSyncedAt,
       isSyncing,

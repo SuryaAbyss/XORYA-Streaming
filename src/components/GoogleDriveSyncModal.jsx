@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-    Cloud, X, Shield, Key, Link as LinkIcon, Download, Copy, Check, 
+    Cloud, CloudOff, X, Shield, Key, Link as LinkIcon, Download, Copy, Check, 
     Smartphone, Laptop, RefreshCw, Sparkles, CheckCircle2, ArrowRight, ExternalLink
 } from 'lucide-react';
 
@@ -84,7 +84,7 @@ const GoogleDriveSyncModal = ({
         setTimeout(() => setIsCopied(false), 2000);
     };
 
-    const isGoogleUser = driveState?.userProfile?.email && driveState?.userProfile?.email !== 'Device-only sync';
+    const isGoogleUser = Boolean(driveState?.isConnected);
 
     if (typeof document === 'undefined') return null;
 
@@ -307,7 +307,7 @@ const GoogleDriveSyncModal = ({
                                         Firebase Cloud Sync
                                     </h3>
                                     <p style={{ fontSize: '0.8rem', color: '#9CA3B8', margin: '2px 0 0' }}>
-                                        Real-time cross-device sync active
+                                        {isGoogleUser ? 'Real-time cross-device Google sync active' : 'Google account not connected'}
                                     </p>
                                 </div>
                             </div>
@@ -335,19 +335,19 @@ const GoogleDriveSyncModal = ({
                                             fontSize: '0.95rem',
                                             color: '#fff'
                                         }}>
-                                            {isGoogleUser ? 'G' : 'A'}
+                                            {isGoogleUser ? 'G' : <CloudOff size={16} color="#F87171" />}
                                         </div>
                                         <div>
-                                            <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#F8FAFC' }}>
-                                                {isGoogleUser ? (driveState.userProfile?.name || 'Google Account') : 'Anonymous Sync'}
+                                            <div style={{ fontSize: '0.9rem', fontWeight: 700, color: isGoogleUser ? '#F8FAFC' : '#FCA5A5' }}>
+                                                {isGoogleUser ? (driveState.userProfile?.name || 'Google Account') : 'Not Synced'}
                                             </div>
                                             <div style={{ fontSize: '0.74rem', color: '#9CA3B8' }}>
-                                                {driveState.userProfile?.email || 'Device-only sync'}
+                                                {isGoogleUser ? (driveState.userProfile?.email || 'Connected to Google') : 'Not synced with Google account'}
                                             </div>
                                         </div>
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                        {onSyncNow && (
+                                        {isGoogleUser && onSyncNow && (
                                             <button
                                                 type="button"
                                                 onClick={handleSyncNow}
@@ -375,15 +375,15 @@ const GoogleDriveSyncModal = ({
                                             fontWeight: 700,
                                             padding: '0.25rem 0.7rem',
                                             borderRadius: '50px',
-                                            background: driveState.isConnected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
-                                            color: driveState.isConnected ? '#10B981' : '#F43F5E',
-                                            border: `1px solid ${driveState.isConnected ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+                                            background: isGoogleUser ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                                            color: isGoogleUser ? '#10B981' : '#F43F5E',
+                                            border: `1px solid ${isGoogleUser ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
                                             display: 'inline-flex',
                                             alignItems: 'center',
                                             gap: '4px'
                                         }}>
-                                            <CheckCircle2 size={12} />
-                                            <span>{driveState.isConnected ? 'Connected' : 'Disconnected'}</span>
+                                            {isGoogleUser ? <CheckCircle2 size={12} /> : <CloudOff size={12} />}
+                                            <span>{isGoogleUser ? 'Connected' : 'Not Connected'}</span>
                                         </span>
                                     </div>
                                 </div>
@@ -585,7 +585,7 @@ const GoogleDriveSyncModal = ({
                                 <span style={{ fontSize: '0.72rem', color: '#9CA3B8', lineHeight: 1.35 }}>
                                     {isGoogleUser
                                         ? `Cloud sync is active for ${driveState.userProfile?.email}. Open Watchlist on both URLs/devices to mirror all titles automatically.`
-                                        : 'Your watchlist is currently saved anonymously on this device. To prevent data loss if you clear browser cache, link your account.'}
+                                        : 'Not synced with a Google account. Connect your Google account above so your watchlist stays backed up across devices.'}
                                 </span>
                             </div>
                             <span 

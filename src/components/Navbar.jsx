@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Home, Search, Monitor, Film, Bookmark } from 'lucide-react';
+import { Home, Search, Monitor, Film, Bookmark, CheckCircle2, CloudOff } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import SearchModal from './SearchModal';
+import GoogleDriveSyncModal from './GoogleDriveSyncModal';
+import { useWatchlist } from '../hooks/useWatchlist';
 import { createScope, createTimeline, stagger } from 'animejs';
 import { isMobileDevice } from '../utils/deviceDetector';
 
@@ -10,6 +12,8 @@ import { isMobileDevice } from '../utils/deviceDetector';
 const Navbar = () => {
     const location = useLocation();
     const [isSearchOpen, setIsSearchOpen] = useState(false);
+    const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+    const { driveState, syncNowWithDrive, linkWithGoogle, generateSyncCode, useSyncCode, clearCloudError } = useWatchlist();
     const [isTransparent, setIsTransparent] = useState(false);
     const timerRef = useRef(null);
     const [isLogoTransparent, setIsLogoTransparent] = useState(false);
@@ -404,6 +408,48 @@ const Navbar = () => {
                         </div>
                     );
                 })}
+
+                {!isMobile && location.pathname === '/' && (
+                    <div className="nav-item-wrap">
+                        <button
+                            type="button"
+                            onClick={() => setIsSyncModalOpen(true)}
+                            title={driveState.isConnected ? `Synced (${driveState.userProfile?.email || 'Google'})` : 'Not synced with Google account'}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                padding: '0.38rem 0.72rem',
+                                borderRadius: '30px',
+                                border: driveState.isConnected
+                                    ? '1px solid rgba(16, 185, 129, 0.35)'
+                                    : '1px solid rgba(239, 68, 68, 0.3)',
+                                background: driveState.isConnected
+                                    ? 'rgba(16, 185, 129, 0.14)'
+                                    : 'rgba(239, 68, 68, 0.12)',
+                                color: driveState.isConnected ? '#6ee7b7' : '#fca5a5',
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                whiteSpace: 'nowrap',
+                                transition: 'all 0.25s ease',
+                            }}
+                            onMouseEnter={(e) => {
+                                e.currentTarget.style.transform = 'scale(1.04)';
+                            }}
+                            onMouseLeave={(e) => {
+                                e.currentTarget.style.transform = 'scale(1)';
+                            }}
+                        >
+                            {driveState.isConnected ? (
+                                <CheckCircle2 size={14} color="#10B981" />
+                            ) : (
+                                <CloudOff size={13} color="#F87171" />
+                            )}
+                            <span>{driveState.isConnected ? 'Synced' : 'Not Connected'}</span>
+                        </button>
+                    </div>
+                )}
             </div>
 
             <div
@@ -441,6 +487,17 @@ const Navbar = () => {
             <SearchModal
                 isOpen={isSearchOpen}
                 onClose={() => setIsSearchOpen(false)}
+            />
+
+            <GoogleDriveSyncModal
+                isOpen={isSyncModalOpen}
+                onClose={() => setIsSyncModalOpen(false)}
+                driveState={driveState}
+                onSyncNow={syncNowWithDrive}
+                linkWithGoogle={linkWithGoogle}
+                generateSyncCode={generateSyncCode}
+                useSyncCode={useSyncCode}
+                clearCloudError={clearCloudError}
             />
         </div>
     );

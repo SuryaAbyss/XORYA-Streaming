@@ -62,6 +62,58 @@ function normalizeEntries(rawEntries) {
   }).filter(Boolean);
 }
 
+// Recursively remove `undefined` values because Firestore rejects `undefined` fields in setDoc()
+function stripUndefined(val) {
+  if (Array.isArray(val)) {
+    return val.map(stripUndefined).filter(v => v !== undefined);
+  }
+  if (val !== null && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+function mergeTiersList(remoteTiers = [], localTiers = []) {
+  const normRemote = normalizeTiers(remoteTiers);
+  const normLocal = normalizeTiers(localTiers);
+  const seen = new Set(normRemote.map(t => t.id));
+  const extras = normLocal.filter(t => !seen.has(t.id));
+  return [...normRemote, ...extras];
+}
+
+function mergeEntriesList(remoteEntries = [], localEntries = []) {
+  const normRemote = normalizeEntries(remoteEntries);
+  const normLocal = normalizeEntries(localEntries);
+  const mergedMap = new Map();
+
+  normRemote.forEach(entry => {
+    if (entry && (entry.id || entry.tmdbId)) {
+      mergedMap.set(String(entry.tmdbId || entry.id), entry);
+    }
+  });
+
+  let localAddedOrNewer = false;
+  normLocal.forEach(entry => {
+    const key = String(entry.tmdbId || entry.id);
+    const existing = mergedMap.get(key);
+    if (!existing) {
+      mergedMap.set(key, entry);
+      localAddedOrNewer = true;
+    } else if ((entry.updatedAt || 0) > (existing.updatedAt || 0)) {
+      mergedMap.set(key, entry);
+      localAddedOrNewer = true;
+    }
+  });
+
+  return { merged: Array.from(mergedMap.values()), localAddedOrNewer };
+}
+
 const WatchlistContext = createContext(null);
 
 export function WatchlistProvider({ children }) {
@@ -109,52 +161,87 @@ export function WatchlistProvider({ children }) {
   }, []);
 
   // ─── Firebase Real-time Listener ──────────────────────────────────────────────
-  const lastLocalUpdate = useRef(Date.now());
+  const lastLocalUpdate = useRef(0);
   const isInitialLoad = useRef(true);
+  const hasPendingLocalMutation = useRef(false);
+  const tiersRef = useRef(tiers);
+  const entriesRef = useRef(entries);
+  tiersRef.current = tiers;
+  entriesRef.current = entries;
+
+  const pushToFirestore = useCallback(async (uid, nextTiers, nextEntries) => {
+    if (!uid) return false;
+    try {
+      setIsSyncing(true);
+      setCloudError(null);
+      const now = Date.now();
+      lastLocalUpdate.current = Math.max(lastLocalUpdate.current, now);
+      hasPendingLocalMutation.current = false;
+
+      const payload = stripUndefined({
+        tiers: nextTiers,
+        entries: nextEntries,
+        updatedAt: now,
+      });
+
+      await setDoc(doc(db, 'watchlists', uid), payload, { merge: true });
+      setLastSyncedAt(now);
+      localStorage.setItem(FIREBASE_LAST_SYNC_KEY, now.toString());
+      return true;
+    } catch (err) {
+      console.warn('Firebase sync error:', err);
+      setCloudError(err.message || 'Cloud sync failed');
+      return false;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!activeUid) return;
     isInitialLoad.current = true;
+    hasPendingLocalMutation.current = false;
 
     const unsubscribeDb = onSnapshot(doc(db, 'watchlists', activeUid), (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data();
         const remoteUpdated = data.updatedAt || 0;
+        const remoteTiersRaw = Array.isArray(data.tiers) && data.tiers.length > 0 ? data.tiers : null;
+        const remoteEntriesRaw = Array.isArray(data.entries) ? data.entries : [];
 
         if (isInitialLoad.current) {
-          if (data.tiers && data.tiers.length > 0) {
-            setTiers(normalizeTiers(data.tiers));
-          }
-          if (data.entries) {
-            setEntries(prev => {
-              const remoteEntries = normalizeEntries(data.entries);
-              const mergedMap = new Map();
-              
-              remoteEntries.forEach(entry => {
-                if (entry && (entry.id || entry.tmdbId)) {
-                  mergedMap.set(String(entry.tmdbId || entry.id), entry);
-                }
-              });
+          const nextTiers = remoteTiersRaw
+            ? mergeTiersList(remoteTiersRaw, tiersRef.current)
+            : tiersRef.current;
+          const { merged: nextEntries, localAddedOrNewer } = mergeEntriesList(remoteEntriesRaw, entriesRef.current);
 
-              prev.forEach(entry => {
-                const key = String(entry.tmdbId || entry.id);
-                const existing = mergedMap.get(key);
-                if (!existing || (entry.updatedAt || 0) >= (existing.updatedAt || 0)) {
-                  mergedMap.set(key, entry);
-                }
-              });
+          setTiers(nextTiers);
+          setEntries(nextEntries);
+          hasPendingLocalMutation.current = false;
 
-              return Array.from(mergedMap.values());
-            });
-          }
           const now = remoteUpdated || Date.now();
           setLastSyncedAt(now);
           localStorage.setItem(FIREBASE_LAST_SYNC_KEY, now.toString());
+          isInitialLoad.current = false;
+
+          // If this device has local items not yet in cloud (or newer), upload merged list right away
+          const tiersNeedPush = !remoteTiersRaw || nextTiers.length > normalizeTiers(remoteTiersRaw).length;
+          if (localAddedOrNewer || (tiersNeedPush && nextEntries.length > 0)) {
+            pushToFirestore(activeUid, nextTiers, nextEntries);
+          }
+          return;
         } else if (remoteUpdated > lastLocalUpdate.current) {
-          if (data.tiers) setTiers(normalizeTiers(data.tiers));
-          if (data.entries) setEntries(normalizeEntries(data.entries));
+          if (remoteTiersRaw) setTiers(normalizeTiers(remoteTiersRaw));
+          if (data.entries) setEntries(normalizeEntries(remoteEntriesRaw));
+          hasPendingLocalMutation.current = false;
           setLastSyncedAt(remoteUpdated);
           localStorage.setItem(FIREBASE_LAST_SYNC_KEY, remoteUpdated.toString());
+        }
+      } else if (isInitialLoad.current) {
+        isInitialLoad.current = false;
+        // Cloud doc doesn't exist yet: push existing local watchlist immediately
+        if (entriesRef.current.length > 0) {
+          pushToFirestore(activeUid, tiersRef.current, entriesRef.current);
         }
       }
       isInitialLoad.current = false;
@@ -164,40 +251,23 @@ export function WatchlistProvider({ children }) {
     });
 
     return () => unsubscribeDb();
-  }, [activeUid]);
+  }, [activeUid, pushToFirestore]);
 
-  // ─── Firebase Auto-Sync (Debounced Write) ───────────────────────────────────
+  // ─── Firebase Auto-Sync (Debounced Write on real local edits) ───────────────
   const syncTimeoutRef = useRef(null);
   
   useEffect(() => {
-    if (!activeUid || isInitialLoad.current) return;
+    if (!activeUid || isInitialLoad.current || !hasPendingLocalMutation.current) return;
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
 
-    syncTimeoutRef.current = setTimeout(async () => {
-      try {
-        setIsSyncing(true);
-        setCloudError(null);
-        const now = Date.now();
-        lastLocalUpdate.current = Math.max(lastLocalUpdate.current, now);
-        
-        await setDoc(doc(db, 'watchlists', activeUid), { 
-          tiers, entries, updatedAt: now 
-        }, { merge: true });
-
-        setLastSyncedAt(now);
-        localStorage.setItem(FIREBASE_LAST_SYNC_KEY, now.toString());
-      } catch (err) {
-        console.warn('Firebase Auto Sync warning:', err);
-        setCloudError(err.message || 'Auto sync failed');
-      } finally {
-        setIsSyncing(false);
-      }
-    }, 1500);
+    syncTimeoutRef.current = setTimeout(() => {
+      pushToFirestore(activeUid, tiers, entries);
+    }, 1000);
 
     return () => {
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
     };
-  }, [tiers, entries, activeUid]);
+  }, [tiers, entries, activeUid, pushToFirestore]);
 
   // ─── Cloud Linking Methods ──────────────────────────────────────────────────
   const clearCloudError = useCallback(() => {
@@ -217,6 +287,7 @@ export function WatchlistProvider({ children }) {
       }
       if (result?.user) {
         localStorage.removeItem(CUSTOM_SYNC_UID_KEY);
+        lastLocalUpdate.current = 0;
         isInitialLoad.current = true;
         setActiveUid(result.user.uid);
       }
@@ -241,6 +312,7 @@ export function WatchlistProvider({ children }) {
           }
           if (result?.user) {
             localStorage.removeItem(CUSTOM_SYNC_UID_KEY);
+            lastLocalUpdate.current = 0;
             isInitialLoad.current = true;
             setActiveUid(result.user.uid);
             setCloudError(null);
@@ -284,6 +356,8 @@ export function WatchlistProvider({ children }) {
       if (codeDoc.exists()) {
         const targetUid = codeDoc.data().targetUid;
         localStorage.setItem(CUSTOM_SYNC_UID_KEY, targetUid);
+        lastLocalUpdate.current = 0;
+        isInitialLoad.current = true;
         setActiveUid(targetUid);
         return true;
       } else {
@@ -302,12 +376,48 @@ export function WatchlistProvider({ children }) {
   const connectGoogleDrive = useCallback(async () => { return true; }, []);
   const disconnectGoogleDrive = useCallback(() => { }, []);
   const saveCustomClientId = useCallback(() => {}, []);
-  const syncNowWithDrive = useCallback(async () => { return true; }, []);
+  const syncNowWithDrive = useCallback(async () => {
+    if (!activeUid) return false;
+    try {
+      setIsSyncing(true);
+      setCloudError(null);
+      const snap = await getDoc(doc(db, 'watchlists', activeUid));
+      let nextTiers = tiersRef.current;
+      let nextEntries = entriesRef.current;
+
+      if (snap.exists()) {
+        const data = snap.data();
+        const remoteTiers = Array.isArray(data.tiers) && data.tiers.length > 0 ? data.tiers : null;
+        const remoteEntries = Array.isArray(data.entries) ? data.entries : [];
+        if (remoteTiers) {
+          nextTiers = mergeTiersList(remoteTiers, tiersRef.current);
+        }
+        nextEntries = mergeEntriesList(remoteEntries, entriesRef.current).merged;
+        setTiers(nextTiers);
+        setEntries(nextEntries);
+      }
+
+      if (nextEntries.length > 0 || snap.exists()) {
+        return await pushToFirestore(activeUid, nextTiers, nextEntries);
+      }
+      const now = Date.now();
+      setLastSyncedAt(now);
+      localStorage.setItem(FIREBASE_LAST_SYNC_KEY, now.toString());
+      return true;
+    } catch (err) {
+      console.error('Manual sync failed:', err);
+      setCloudError(err.message || 'Sync failed');
+      return false;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [activeUid, pushToFirestore]);
   const restoreFromDrive = useCallback(async () => { return true; }, []);
 
   // ─── Tier CRUD ───────────────────────────────────────────────────────────────
   const addTier = useCallback((name, color) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     const newTier = {
       id: `tier_${Date.now()}`,
       name,
@@ -320,22 +430,26 @@ export function WatchlistProvider({ children }) {
 
   const renameTier = useCallback((tierId, newName) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setTiers(prev => prev.map(t => t.id === tierId ? { ...t, name: newName } : t));
   }, []);
 
   const recolorTier = useCallback((tierId, newColor) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setTiers(prev => prev.map(t => t.id === tierId ? { ...t, color: newColor } : t));
   }, []);
 
   const deleteTier = useCallback((tierId) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setTiers(prev => prev.filter(t => t.id !== tierId));
     setEntries(prev => prev.filter(e => e.tierId !== tierId));
   }, []);
 
   const reorderTiers = useCallback((fromIndex, toIndex) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setTiers(prev => {
       const arr = [...prev];
       const [moved] = arr.splice(fromIndex, 1);
@@ -347,6 +461,7 @@ export function WatchlistProvider({ children }) {
   // ─── Entry CRUD ──────────────────────────────────────────────────────────────
   const addEntry = useCallback((tierId, media) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => {
       const exists = prev.find(e => String(e.tmdbId) === String(media.tmdbId));
       if (exists) {
@@ -372,11 +487,13 @@ export function WatchlistProvider({ children }) {
 
   const removeEntry = useCallback((entryId) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => prev.filter(e => e.id !== entryId && String(e.tmdbId) !== String(entryId)));
   }, []);
 
   const setStatus = useCallback((entryId, status) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => prev.map(e => {
       if (e.id !== entryId && String(e.tmdbId) !== String(entryId)) return e;
       
@@ -399,16 +516,19 @@ export function WatchlistProvider({ children }) {
 
   const moveEntry = useCallback((entryId, toTierId) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => prev.map(e => (e.id === entryId || String(e.tmdbId) === String(entryId)) ? { ...e, tierId: toTierId, updatedAt: Date.now() } : e));
   }, []);
 
   const setNote = useCallback((entryId, note) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => prev.map(e => (e.id === entryId || String(e.tmdbId) === String(entryId)) ? { ...e, note, updatedAt: Date.now() } : e));
   }, []);
 
   const setProgress = useCallback((entryId, season, episode, percent) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => prev.map(e => {
       if (e.id !== entryId && String(e.tmdbId) !== String(entryId)) return e;
       const progressObj = percent !== undefined
@@ -462,6 +582,8 @@ export function WatchlistProvider({ children }) {
     try {
       const parsed = JSON.parse(jsonString);
       if (parsed.tiers && parsed.entries) {
+        lastLocalUpdate.current = Date.now();
+        hasPendingLocalMutation.current = true;
         setTiers(normalizeTiers(parsed.tiers));
         setEntries(normalizeEntries(parsed.entries));
         return true;
@@ -474,12 +596,14 @@ export function WatchlistProvider({ children }) {
 
   const clearAll = useCallback(() => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setTiers(DEFAULT_TIERS);
     setEntries([]);
   }, []);
 
   const syncPlaybackWithWatchlist = useCallback((media) => {
     lastLocalUpdate.current = Date.now();
+    hasPendingLocalMutation.current = true;
     setEntries(prev => {
       const idx = prev.findIndex(e => String(e.tmdbId) === String(media.tmdbId));
       
@@ -507,15 +631,15 @@ export function WatchlistProvider({ children }) {
         tmdbId: media.tmdbId.toString(),
         type: media.type,
         title: media.title,
-        poster: media.poster,
-        backdrop: media.backdrop,
-        year: media.year,
-        rating: media.rating,
+        ...(media.poster ? { poster: media.poster } : {}),
+        ...(media.backdrop ? { backdrop: media.backdrop } : {}),
+        ...(media.year ? { year: media.year } : {}),
+        ...(media.rating !== undefined ? { rating: media.rating } : {}),
         status: 'watching',
         addedAt: Date.now(),
         updatedAt: Date.now(),
-        lastServer: media.server,
-        progress: media.type === 'tv' ? { season: media.season || 1, episode: media.episode || 1 } : undefined,
+        ...(media.server ? { lastServer: media.server } : {}),
+        ...(media.type === 'tv' ? { progress: { season: media.season || 1, episode: media.episode || 1 } } : {}),
       };
 
       return [...prev, newEntry];

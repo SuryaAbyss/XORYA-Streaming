@@ -10,6 +10,7 @@ const GoogleDriveSyncModal = ({
     isOpen,
     onClose,
     driveState,
+    onSyncNow,
     linkWithGoogle,
     generateSyncCode,
     useSyncCode,
@@ -19,13 +20,27 @@ const GoogleDriveSyncModal = ({
     const [generatedCode, setGeneratedCode] = useState(null);
     const [isCopied, setIsCopied] = useState(false);
     const [localError, setLocalError] = useState('');
+    const [syncFeedback, setSyncFeedback] = useState('');
 
     React.useEffect(() => {
         if (isOpen) {
             setLocalError('');
+            setSyncFeedback('');
             if (clearCloudError) clearCloudError();
         }
     }, [isOpen, clearCloudError]);
+
+    const handleSyncNow = async () => {
+        if (!onSyncNow) return;
+        setLocalError('');
+        setSyncFeedback('');
+        if (clearCloudError) clearCloudError();
+        const ok = await onSyncNow();
+        if (ok) {
+            setSyncFeedback('Synced just now');
+            setTimeout(() => setSyncFeedback(''), 3000);
+        }
+    };
 
     const handleGoogleLink = async () => {
         setLocalError('');
@@ -305,7 +320,7 @@ const GoogleDriveSyncModal = ({
                                 padding: '1rem 1.2rem',
                                 marginBottom: '1.25rem'
                             }}>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
                                         <div style={{
                                             width: '38px',
@@ -331,21 +346,46 @@ const GoogleDriveSyncModal = ({
                                             </div>
                                         </div>
                                     </div>
-                                    <span style={{
-                                        fontSize: '0.72rem',
-                                        fontWeight: 700,
-                                        padding: '0.25rem 0.7rem',
-                                        borderRadius: '50px',
-                                        background: driveState.isConnected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
-                                        color: driveState.isConnected ? '#10B981' : '#F43F5E',
-                                        border: `1px solid ${driveState.isConnected ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                    }}>
-                                        <CheckCircle2 size={12} />
-                                        <span>{driveState.isConnected ? 'Connected' : 'Disconnected'}</span>
-                                    </span>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        {onSyncNow && (
+                                            <button
+                                                type="button"
+                                                onClick={handleSyncNow}
+                                                disabled={driveState.isSyncing}
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '5px',
+                                                    fontSize: '0.72rem',
+                                                    fontWeight: 700,
+                                                    padding: '0.3rem 0.7rem',
+                                                    borderRadius: '50px',
+                                                    background: 'rgba(56, 189, 248, 0.14)',
+                                                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                                                    color: '#38BDF8',
+                                                    cursor: driveState.isSyncing ? 'not-allowed' : 'pointer',
+                                                }}
+                                            >
+                                                <RefreshCw size={12} style={driveState.isSyncing ? { animation: 'spin 1s linear infinite' } : undefined} />
+                                                <span>{driveState.isSyncing ? 'Syncing...' : (syncFeedback || 'Sync Now')}</span>
+                                            </button>
+                                        )}
+                                        <span style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 700,
+                                            padding: '0.25rem 0.7rem',
+                                            borderRadius: '50px',
+                                            background: driveState.isConnected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)',
+                                            color: driveState.isConnected ? '#10B981' : '#F43F5E',
+                                            border: `1px solid ${driveState.isConnected ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px'
+                                        }}>
+                                            <CheckCircle2 size={12} />
+                                            <span>{driveState.isConnected ? 'Connected' : 'Disconnected'}</span>
+                                        </span>
+                                    </div>
                                 </div>
                             </div>
 
@@ -419,10 +459,10 @@ const GoogleDriveSyncModal = ({
                                     </svg>
                                     <div style={{ textAlign: 'left' }}>
                                         <div style={{ fontSize: '0.88rem', fontWeight: 800 }}>
-                                            {driveState.isSyncing ? 'Connecting to Google...' : 'Link with Google (Recommended)'}
+                                            {driveState.isSyncing ? 'Connecting to Google...' : (isGoogleUser ? 'Switch Google Account' : 'Link with Google (Recommended)')}
                                         </div>
                                         <div style={{ fontSize: '0.72rem', color: '#475569', fontWeight: 500 }}>
-                                            Keep your watchlist safe across all your devices.
+                                            {isGoogleUser ? 'Sign in with a different Google account.' : 'Keep your watchlist safe across all your devices.'}
                                         </div>
                                     </div>
                                 </div>
@@ -543,7 +583,9 @@ const GoogleDriveSyncModal = ({
                                     <Shield size={14} />
                                 </div>
                                 <span style={{ fontSize: '0.72rem', color: '#9CA3B8', lineHeight: 1.35 }}>
-                                    Your watchlist is currently saved anonymously on this device. To prevent data loss if you clear browser cache, link your account.
+                                    {isGoogleUser
+                                        ? `Cloud sync is active for ${driveState.userProfile?.email}. Open Watchlist on both URLs/devices to mirror all titles automatically.`
+                                        : 'Your watchlist is currently saved anonymously on this device. To prevent data loss if you clear browser cache, link your account.'}
                                 </span>
                             </div>
                             <span 
